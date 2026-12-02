@@ -10,7 +10,7 @@
 # A release commit names its flavor with "flavor: <name>", usually on a line
 # of its own like "groups:":
 #
-#   build-version distribute-ios
+#   build-version distribute-testflight
 #   flavor: prod
 
 name: Resolve flavor

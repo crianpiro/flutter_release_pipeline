@@ -246,8 +246,8 @@ jobs:
       release_requested: ${{ steps.version.outputs.release_requested }}
       build_ios: ${{ steps.version.outputs.build_ios }}
       build_android: ${{ steps.version.outputs.build_android }}
-      distribute_ios: ${{ steps.version.outputs.distribute_ios }}
-      distribute_android: ${{ steps.version.outputs.distribute_android }}
+      distribute_testflight: ${{ steps.version.outputs.distribute_testflight }}
+      distribute_firebase: ${{ steps.version.outputs.distribute_firebase }}
       distribute_play: ${{ steps.version.outputs.distribute_play }}
       build_macos: ${{ steps.version.outputs.build_macos }}
       build_windows: ${{ steps.version.outputs.build_windows }}
@@ -306,8 +306,8 @@ jobs:
               echo "build_android=false"
               echo "build_macos=false"
               echo "build_windows=false"
-              echo "distribute_ios=false"
-              echo "distribute_android=false"
+              echo "distribute_testflight=false"
+              echo "distribute_firebase=false"
               echo "distribute_play=false"
             } >> "$GITHUB_OUTPUT"
             echo "No release keyword outside HTML comments, so nothing is built." >> "$GITHUB_STEP_SUMMARY"
@@ -453,22 +453,36 @@ jobs:
             exit 1
           fi
 
-          # Distribution is opt-in and per store. No keyword contains another,
-          # so a commit can ask for any combination. "distribute-android" is
-          # Firebase App Distribution, kept under its original name for the
-          # callers that already use it; "distribute-play" is Google Play.
-          if has 'distribute-ios'; then distribute_ios=true; else distribute_ios=false; fi
-          if has 'distribute-android'; then distribute_android=true; else distribute_android=false; fi
+          # Distribution is opt-in and per store, and each keyword names its
+          # store: "distribute-testflight" (App Store Connect),
+          # "distribute-firebase-apk" (Firebase App Distribution) and
+          # "distribute-play" (Google Play). No keyword contains another, so a
+          # commit can ask for any combination.
+          #
+          # "distribute-ios" and "distribute-android" are the names these had
+          # before, and still work, so pull request templates and habits
+          # written for them keep shipping. They warn, because the new names
+          # say which store a build goes to now that Android has two.
+          if has 'distribute-testflight'; then distribute_testflight=true; else distribute_testflight=false; fi
+          if has 'distribute-firebase-apk'; then distribute_firebase=true; else distribute_firebase=false; fi
           if has 'distribute-play'; then distribute_play=true; else distribute_play=false; fi
+          if has 'distribute-ios'; then
+            distribute_testflight=true
+            echo "::warning::distribute-ios is deprecated; use distribute-testflight."
+          fi
+          if has 'distribute-android'; then
+            distribute_firebase=true
+            echo "::warning::distribute-android is deprecated; use distribute-firebase-apk."
+          fi
 
           # Asking to ship a platform this app does not build is a
           # misunderstanding, and silently shipping nothing would hide it.
-          if [[ "$distribute_ios" == true && "$IOS_ENABLED" != true ]]; then
-            echo "::error::distribute-ios was asked for, but this app is configured with ios: false."
+          if [[ "$distribute_testflight" == true && "$IOS_ENABLED" != true ]]; then
+            echo "::error::distribute-testflight was asked for, but this app is configured with ios: false."
             exit 1
           fi
-          if [[ "$distribute_android" == true && "$ANDROID_ENABLED" != true ]]; then
-            echo "::error::distribute-android was asked for, but this app is configured with android: false."
+          if [[ "$distribute_firebase" == true && "$ANDROID_ENABLED" != true ]]; then
+            echo "::error::distribute-firebase-apk was asked for, but this app is configured with android: false."
             exit 1
           fi
           if [[ "$distribute_play" == true && "$ANDROID_ENABLED" != true ]]; then
@@ -479,7 +493,7 @@ jobs:
           # Mobile is built only on "build-version", so distributing on a
           # desktop release would ship nothing -- the distribution job would
           # be skipped and the release go out as if it had not been asked for.
-          for keyword in distribute-ios distribute-android distribute-play; do
+          for keyword in distribute-testflight distribute-firebase-apk distribute-play distribute-ios distribute-android; do
             if has "$keyword" && ! has 'build-version'; then
               echo "::error::$keyword was asked for without \"build-version\". Mobile is built only on \"build-version\"; add it to build and ship this version."
               exit 1
@@ -523,13 +537,13 @@ jobs:
             fi
           fi
 
-          # "distribute-ios 1.0.5" alongside "build-version 1.0.7" is someone
+          # "distribute-testflight 1.0.5" alongside "build-version 1.0.7" is someone
           # expecting to ship a different version than the one being built.
           # This ships what it builds, so that has to be an error rather than a
           # quiet surprise. The same holds between the two release keywords:
           # "build-version 1.0.7 build-desktop-version 1.0.8" asks for two
           # versions, and a run builds one.
-          for keyword in build-version build-desktop-version distribute-ios distribute-android distribute-play; do
+          for keyword in build-version build-desktop-version distribute-testflight distribute-firebase-apk distribute-play distribute-ios distribute-android; do
             requested=$(
               printf '%s' "$COMMIT_MESSAGE" \
                 | grep -oiE "${keyword}[^0-9]{0,3}[0-9]+\.[0-9]+\.[0-9]+" \
@@ -587,8 +601,8 @@ jobs:
             echo "release_requested=$release_requested"
             echo "build_ios=$build_ios"
             echo "build_android=$build_android"
-            echo "distribute_ios=$distribute_ios"
-            echo "distribute_android=$distribute_android"
+            echo "distribute_testflight=$distribute_testflight"
+            echo "distribute_firebase=$distribute_firebase"
             echo "distribute_play=$distribute_play"
             echo "build_macos=$build_macos"
             echo "build_windows=$build_windows"
@@ -624,8 +638,8 @@ jobs:
             done
             echo "$out"
           }
-          targets=$(join "$([[ $distribute_ios == true ]] && echo 'App Store Connect')" \
-                         "$([[ $distribute_android == true ]] && echo 'Firebase')" \
+          targets=$(join "$([[ $distribute_testflight == true ]] && echo 'App Store Connect')" \
+                         "$([[ $distribute_firebase == true ]] && echo 'Firebase')" \
                          "$([[ $distribute_play == true ]] && echo "Google Play ($play_track)")")
           mobile=$(join "$([[ $build_ios == true ]] && echo 'iOS')" \
                         "$([[ $build_android == true ]] && echo 'Android')")
@@ -636,7 +650,7 @@ jobs:
           if [[ -n "$targets" ]]; then
             echo "$line, distributing to $targets" >> "$GITHUB_STEP_SUMMARY"
           elif [[ -n "$mobile" ]]; then
-            echo "$line — no distribution (add \`distribute-ios\`, \`distribute-android\` or \`distribute-play\` to ship it)" >> "$GITHUB_STEP_SUMMARY"
+            echo "$line — no distribution (add \`distribute-testflight\`, \`distribute-firebase-apk\` or \`distribute-play\` to ship it)" >> "$GITHUB_STEP_SUMMARY"
           else
             # A desktop release: say so, because the mobile files stay on the
             # previous release and the new one is easy to misread as complete.
@@ -1153,7 +1167,7 @@ jobs:
   distribute_artifact_to_firebase:
     name: Distribute Android to Firebase
     needs: [resolve, build_android_artifact]
-    if: ${{ needs.resolve.outputs.distribute_android == 'true' }}
+    if: ${{ needs.resolve.outputs.distribute_firebase == 'true' }}
     runs-on: ${{ (startsWith(inputs.linux-runner, '{') || startsWith(inputs.linux-runner, '[')) && fromJSON(inputs.linux-runner) || inputs.linux-runner }}
     env:
       RELEASE_NOTES: ${{ needs.resolve.outputs.release_notes }}
@@ -1241,7 +1255,7 @@ jobs:
   distribute_artifact_to_app_store:
     name: Distribute iOS to App Store Connect
     needs: [resolve, build_ios_artifact]
-    if: ${{ needs.resolve.outputs.distribute_ios == 'true' }}
+    if: ${{ needs.resolve.outputs.distribute_testflight == 'true' }}
     runs-on: ${{ (startsWith(inputs.macos-runner, '{') || startsWith(inputs.macos-runner, '[')) && fromJSON(inputs.macos-runner) || inputs.macos-runner }}
     env:
       IOS_ARTIFACT_NAME: ${{ needs.resolve.outputs.ios_artifact_name }}

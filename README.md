@@ -64,15 +64,15 @@ Any push whose head commit carries neither `build-version` nor
 `build-desktop-version` does nothing.
 
 ```
-build-version                                    build, tag, release
-build-version 1.4.0                              ...at a version you name
-build-version distribute-android                 ...and ship the APK to Firebase
-build-version distribute-ios                     ...and ship the IPA to App Store Connect
-build-version distribute-ios distribute-android  ...ship both
-build-version distribute-play                    ...and ship an App Bundle to Google Play
-groups: qa, management                           Firebase tester groups for this release
-track: beta                                      Google Play track for this release
-flavor: prod                                     the flavor to release (flavored apps only)
+build-version                                                    build, tag, release
+build-version 1.4.0                                              ...at a version you name
+build-version distribute-testflight                              ...and ship the IPA to App Store Connect (TestFlight)
+build-version distribute-firebase-apk                            ...and ship the APK to Firebase App Distribution
+build-version distribute-play                                    ...and ship an App Bundle to Google Play
+build-version distribute-testflight distribute-firebase-apk      ...any combination of them
+groups: qa, management                                           Firebase tester groups for this release
+track: beta                                                      Google Play track for this release
+flavor: prod                                                     the flavor to release (flavored apps only)
 
 build-version build-desktop-version                  ...also attach macOS and Windows builds
 build-version build-desktop-version desktop-macos    ...macOS only
@@ -83,6 +83,10 @@ build-desktop-version 1.4.0                          ...at a version you name
 build-desktop-version desktop-macos                  ...macOS only
 build-desktop-version desktop-windows                ...Windows only
 ```
+
+`distribute-ios` and `distribute-android`, the earlier names of
+`distribute-testflight` and `distribute-firebase-apk`, still work but print a
+deprecation warning; switch pull request templates to the new names.
 
 Either `build-version` or `build-desktop-version` bumps the version, tags and
 publishes a GitHub release. Mobile is built only on `build-version`, so a
@@ -120,7 +124,7 @@ A run fails early, before building anything, when:
 
 - the version is already in `pubspec.yaml` or already tagged;
 - a keyword names a version other than the one being built
-  (`build-version 1.0.7 distribute-ios 1.0.5`, or
+  (`build-version 1.0.7 distribute-testflight 1.0.5`, or
   `build-version 1.0.7 build-desktop-version 1.0.8`);
 - distribution is asked for a platform the app has opted out of, or without
   `build-version` (a desktop release builds no mobile artifact to ship);
@@ -151,7 +155,7 @@ always opt-in.
 `distribute-play` builds an Android App Bundle (`.aab`) next to the APK — Play
 accepts only bundles for new apps — and uploads it with
 [`crianpiro/distribute_to_play_console`](https://github.com/crianpiro/distribute_to_play_console).
-`distribute-android` stays Firebase App Distribution; a commit can name both.
+`distribute-firebase-apk` is Firebase App Distribution; a commit can name both.
 
 - **Track.** A `track: <name>` line picks the track for this release:
   `internal`, `alpha` (closed testing), `beta` (open testing), `production`,
@@ -248,7 +252,7 @@ Each release of a flavored app is a release of **one** flavor, named in the
 commit message, and distribution goes only to that flavor's testers:
 
 ```
-build-version distribute-ios distribute-android
+build-version distribute-testflight distribute-firebase-apk
 flavor: prod
 ```
 
@@ -414,9 +418,9 @@ missing.
 | `EXPORT_OPTIONS` | Contents of `ios/ExportOptions.plist`. |
 | `RUNNER_KEYCHAIN_PASSWORD` | Password for the temporary keychain the iOS build creates. |
 | `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_PASSWORD`, `KEY_ALIAS` | Android release signing. |
-| `FIREBASE_ANDROID_APP_ID`, `FIREBASE_DISTRIBUTION_SERVICE_ACCOUNT` | `distribute-android`. |
+| `FIREBASE_ANDROID_APP_ID`, `FIREBASE_DISTRIBUTION_SERVICE_ACCOUNT` | `distribute-firebase-apk`. |
 | `PLAY_SERVICE_ACCOUNT` | `distribute-play` (Google Play service account JSON key). |
-| `APPLE_API_KEY_ID`, `APPLE_API_KEY_ISSUER_ID`, `APPLE_API_KEY_BASE64` | `distribute-ios` (App Store Connect API key). |
+| `APPLE_API_KEY_ID`, `APPLE_API_KEY_ISSUER_ID`, `APPLE_API_KEY_BASE64` | `distribute-testflight` (App Store Connect API key). |
 
 `GIT_TOKEN` reaches git through a credential helper that reads it at call time,
 so the token never appears in a remote URL, the process table, or the runner's
@@ -501,7 +505,7 @@ walks through the first three secrets end to end.
   openssl rand -base64 32 | gh secret set RUNNER_KEYCHAIN_PASSWORD
   ```
 
-### App Store Connect (`distribute-ios`)
+### App Store Connect (`distribute-testflight`)
 
 - **`APPLE_API_KEY_ID`, `APPLE_API_KEY_ISSUER_ID`, `APPLE_API_KEY_BASE64`** —
   a team API key
@@ -535,7 +539,7 @@ walks through the first three secrets end to end.
   of the `.jks` is `KEYSTORE_BASE64`. Back the keystore up: an app already
   installed by testers only accepts updates signed with the same key.
 
-### Firebase App Distribution (`distribute-android`)
+### Firebase App Distribution (`distribute-firebase-apk`)
 
 The Android app has to be registered in a Firebase project, and App
 Distribution opened once in the console for it.
