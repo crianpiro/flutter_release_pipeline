@@ -26,7 +26,7 @@ concurrency:
 
 jobs:
   pipeline:
-    uses: crianpiro/flutter_release_pipeline/.github/workflows/release.yaml@v2
+    uses: crianpiro/flutter_release_pipeline/.github/workflows/release.yaml@v3
     # The release job pushes the version bump and the tag.
     permissions:
       contents: write
@@ -84,9 +84,9 @@ build-desktop-version desktop-macos                  ...macOS only
 build-desktop-version desktop-windows                ...Windows only
 ```
 
-`distribute-ios` and `distribute-android`, the earlier names of
-`distribute-testflight` and `distribute-firebase-apk`, still work but print a
-deprecation warning; switch pull request templates to the new names.
+`distribute-ios` and `distribute-android`, the names before v3, fail the run
+early with a message naming the keyword to use (see
+[Changes in v3](#changes-in-v3)).
 
 Either `build-version` or `build-desktop-version` bumps the version, tags and
 publishes a GitHub release. Mobile is built only on `build-version`, so a
@@ -225,7 +225,7 @@ concurrency:
 
 jobs:
   pipeline:
-    uses: crianpiro/flutter_release_pipeline/.github/workflows/release.yaml@v2
+    uses: crianpiro/flutter_release_pipeline/.github/workflows/release.yaml@v3
     permissions:
       contents: write
     with:
@@ -312,14 +312,14 @@ jobs:
       suffix: ${{ steps.flavor.outputs.suffix }}
     steps:
       - id: flavor
-        uses: crianpiro/flutter_release_pipeline/.github/actions/resolve-flavor@v2
+        uses: crianpiro/flutter_release_pipeline/.github/actions/resolve-flavor@v3
         with:
           flavors: dev, prod
           # default-flavor: prod   # for commits that name no flavor
 
   pipeline:
     needs: flavor
-    uses: crianpiro/flutter_release_pipeline/.github/workflows/release.yaml@v2
+    uses: crianpiro/flutter_release_pipeline/.github/workflows/release.yaml@v3
     permissions:
       contents: write
     with:
@@ -631,17 +631,17 @@ Each release gets two tags:
 
 - a fixed version tag, `vMAJOR.MINOR.PATCH`, which never moves once it is
   pushed and has a GitHub release with notes;
-- the major tag, `v2`, which moves to the newest fixed version of that major
-  (`v1` stays on the last v1 release).
+- the major tag, `v3`, which moves to the newest fixed version of that major
+  (`v1` and `v2` stay on the last release of theirs).
 
-Callers pin the major tag (`@v2`) and pick up every compatible release. A
+Callers pin the major tag (`@v3`) and pick up every compatible release. A
 caller that needs to stay on a known release (for example, to step back after
-a release broke it) pins a fixed version instead (`@v2.0.0`).
+a release broke it) pins a fixed version instead (`@v3.0.0`).
 
 The workflow also references its own `ensure-yq` action by the major tag,
 because a called workflow's `./` is the caller's checkout, not this
-repository. A caller pinned to `@v2.0.0` therefore still gets the `ensure-yq`
-that `v2` points at today. Pinning a fixed version gives you that version's
+repository. A caller pinned to `@v3.0.0` therefore still gets the `ensure-yq`
+that `v3` points at today. Pinning a fixed version gives you that version's
 workflow, but not that version's `ensure-yq`.
 
 To release, from the merged commit on `main`:
@@ -649,17 +649,46 @@ To release, from the merged commit on `main`:
 1. Choose the next version. Bump the patch for a fix, and the minor for
    anything new that existing callers do not have to adopt.
 2. Tag it and push the tag:
-   `git tag -a v2.1.0 -m "v2.1.0" && git push origin v2.1.0`.
+   `git tag -a v3.1.0 -m "v3.1.0" && git push origin v3.1.0`.
 3. Publish the release, listing what changed for callers:
-   `gh release create v2.1.0 --verify-tag --title v2.1.0 --notes-file notes.md`.
+   `gh release create v3.1.0 --verify-tag --title v3.1.0 --notes-file notes.md`.
 4. Move the major tag:
-   `git tag -fa v2 -m "v2: reusable Flutter build & release workflow" v2.1.0^{} && git push --force origin v2`.
+   `git tag -fa v3 -m "v3: reusable Flutter build & release workflow" v3.1.0^{} && git push --force origin v3`.
 
 A breaking change (a renamed or removed input, output or secret, or a
-different artifact name) starts a new major instead. In the same commit, bump
-every `@v2` inside `.github/workflows/release.yaml` to `@v3`. Then release it
-as `v3.0.0` and create the `v3` tag. `v2` stays where it is, so existing callers
-are not broken.
+different artifact name or keyword) starts a new major instead. In the same
+commit, bump every `@v3` inside `.github/workflows/release.yaml` to `@v4`. Then
+release it as `v4.0.0` and create the `v4` tag. `v3` stays where it is, so
+existing callers are not broken.
+
+### Changes in v3
+
+**The distribution keywords are named after their stores.** Android now ships
+to two stores, so a keyword naming the platform no longer says where a build
+goes:
+
+| Before (v2) | From v3 |
+|---|---|
+| `distribute-ios` | `distribute-testflight` |
+| `distribute-android` | `distribute-firebase-apk` |
+
+The old names are not aliases. A commit that still uses one fails before
+anything builds, with a message naming the new keyword, rather than releasing
+without the distribution its author expected.
+
+**Google Play.** `distribute-play` ships an App Bundle to Google Play (see
+[Google Play](#google-play)). It needs the new `PLAY_SERVICE_ACCOUNT` secret
+and adds the `default-play-track` and `play-release-status` inputs.
+
+To migrate:
+
+1. Change `@v2` to `@v3` in the caller, and in `resolve-flavor@v2` if used.
+2. Replace `distribute-ios` and `distribute-android` in pull request
+   templates, docs and habits.
+3. To use Google Play, pass `PLAY_SERVICE_ACCOUNT`.
+
+Stay on `@v2` until the keywords are switched; `v2` is not moved by v3
+releases.
 
 ### Changes in v2
 

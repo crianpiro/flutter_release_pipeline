@@ -458,21 +458,22 @@ jobs:
           # "distribute-firebase-apk" (Firebase App Distribution) and
           # "distribute-play" (Google Play). No keyword contains another, so a
           # commit can ask for any combination.
-          #
-          # "distribute-ios" and "distribute-android" are the names these had
-          # before, and still work, so pull request templates and habits
-          # written for them keep shipping. They warn, because the new names
-          # say which store a build goes to now that Android has two.
           if has 'distribute-testflight'; then distribute_testflight=true; else distribute_testflight=false; fi
           if has 'distribute-firebase-apk'; then distribute_firebase=true; else distribute_firebase=false; fi
           if has 'distribute-play'; then distribute_play=true; else distribute_play=false; fi
+
+          # "distribute-ios" and "distribute-android" were these keywords'
+          # names before v3. They no longer ship anything, and a commit still
+          # using one would otherwise release with no distribution while its
+          # author expects testers to get the build -- so it fails here,
+          # naming the keyword to use instead.
           if has 'distribute-ios'; then
-            distribute_testflight=true
-            echo "::warning::distribute-ios is deprecated; use distribute-testflight."
+            echo "::error::distribute-ios was renamed to distribute-testflight in v3. Use distribute-testflight."
+            exit 1
           fi
           if has 'distribute-android'; then
-            distribute_firebase=true
-            echo "::warning::distribute-android is deprecated; use distribute-firebase-apk."
+            echo "::error::distribute-android was renamed to distribute-firebase-apk in v3. Use distribute-firebase-apk."
+            exit 1
           fi
 
           # Asking to ship a platform this app does not build is a
@@ -493,7 +494,7 @@ jobs:
           # Mobile is built only on "build-version", so distributing on a
           # desktop release would ship nothing -- the distribution job would
           # be skipped and the release go out as if it had not been asked for.
-          for keyword in distribute-testflight distribute-firebase-apk distribute-play distribute-ios distribute-android; do
+          for keyword in distribute-testflight distribute-firebase-apk distribute-play; do
             if has "$keyword" && ! has 'build-version'; then
               echo "::error::$keyword was asked for without \"build-version\". Mobile is built only on \"build-version\"; add it to build and ship this version."
               exit 1
@@ -543,7 +544,7 @@ jobs:
           # quiet surprise. The same holds between the two release keywords:
           # "build-version 1.0.7 build-desktop-version 1.0.8" asks for two
           # versions, and a run builds one.
-          for keyword in build-version build-desktop-version distribute-testflight distribute-firebase-apk distribute-play distribute-ios distribute-android; do
+          for keyword in build-version build-desktop-version distribute-testflight distribute-firebase-apk distribute-play; do
             requested=$(
               printf '%s' "$COMMIT_MESSAGE" \
                 | grep -oiE "${keyword}[^0-9]{0,3}[0-9]+\.[0-9]+\.[0-9]+" \
@@ -710,7 +711,7 @@ jobs:
       # relative path -- `./` is the caller's checkout -- so this names the
       # repository and the major version tag. Move it with every new major.
       - name: Ensure yq is available
-        uses: crianpiro/flutter_release_pipeline/.github/actions/ensure-yq@v2
+        uses: crianpiro/flutter_release_pipeline/.github/actions/ensure-yq@v3
 
       # build_flutter_app runs its own `flutter pub get`, so the lockfile
       # setting goes to it as an input. It has one from v2.2.0; a v2 tag
@@ -825,7 +826,7 @@ jobs:
       # flutter-action parses pubspec.yaml with yq, which self-hosted runners
       # often do not provide. See .github/actions/ensure-yq.
       - name: Ensure yq is available
-        uses: crianpiro/flutter_release_pipeline/.github/actions/ensure-yq@v2
+        uses: crianpiro/flutter_release_pipeline/.github/actions/ensure-yq@v3
 
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
@@ -995,7 +996,7 @@ jobs:
           printf '%s' "$ENV_FILE" > "$ENV_FILE_PATH"
 
       - name: Ensure yq is available
-        uses: crianpiro/flutter_release_pipeline/.github/actions/ensure-yq@v2
+        uses: crianpiro/flutter_release_pipeline/.github/actions/ensure-yq@v3
 
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
@@ -1100,7 +1101,7 @@ jobs:
       # A no-op on the hosted image, which ships yq; here for a self-hosted
       # Windows runner, which likely does not.
       - name: Ensure yq is available
-        uses: crianpiro/flutter_release_pipeline/.github/actions/ensure-yq@v2
+        uses: crianpiro/flutter_release_pipeline/.github/actions/ensure-yq@v3
 
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
