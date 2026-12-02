@@ -2,8 +2,8 @@
 
 A reusable GitHub Actions workflow that builds a Flutter app for iOS, Android,
 macOS and Windows, tags and publishes a GitHub release, and ships to testers
-through App Store Connect and Firebase App Distribution — all driven by
-keywords in the commit message.
+through App Store Connect, Firebase App Distribution and Google Play — all
+driven by keywords in the commit message.
 
 An app repository keeps a ~30-line caller workflow and nothing else. The
 release logic, the guards and the platform quirks live here, once.
@@ -26,7 +26,7 @@ concurrency:
 
 jobs:
   pipeline:
-    uses: crianpiro/flutter_release_pipeline/.github/workflows/release.yaml@v2
+    uses: crianpiro/flutter_release_pipeline/.github/workflows/release.yaml@v3
     # The release job pushes the version bump and the tag.
     permissions:
       contents: write
@@ -44,6 +44,7 @@ jobs:
       KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
       FIREBASE_ANDROID_APP_ID: ${{ secrets.FIREBASE_ANDROID_APP_ID }}
       FIREBASE_DISTRIBUTION_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_DISTRIBUTION_SERVICE_ACCOUNT }}
+      PLAY_SERVICE_ACCOUNT: ${{ secrets.PLAY_SERVICE_ACCOUNT }}
       APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
       APPLE_API_KEY_ISSUER_ID: ${{ secrets.APPLE_API_KEY_ISSUER_ID }}
       APPLE_API_KEY_BASE64: ${{ secrets.APPLE_API_KEY_BASE64 }}
@@ -63,13 +64,15 @@ Any push whose head commit carries neither `build-version` nor
 `build-desktop-version` does nothing.
 
 ```
-build-version                                    build, tag, release
-build-version 1.4.0                              ...at a version you name
-build-version distribute-android                 ...and ship the APK to Firebase
-build-version distribute-ios                     ...and ship the IPA to App Store Connect
-build-version distribute-ios distribute-android  ...ship both
-groups: qa, management                           Firebase tester groups for this release
-flavor: prod                                     the flavor to release (flavored apps only)
+build-version                                                    build, tag, release
+build-version 1.4.0                                              ...at a version you name
+build-version distribute-testflight                              ...and ship the IPA to App Store Connect (TestFlight)
+build-version distribute-firebase-apk                            ...and ship the APK to Firebase App Distribution
+build-version distribute-play                                    ...and ship an App Bundle to Google Play
+build-version distribute-testflight distribute-firebase-apk      ...any combination of them
+groups: qa, management                                           Firebase tester groups for this release
+track: beta                                                      Google Play track for this release
+flavor: prod                                                     the flavor to release (flavored apps only)
 
 build-version build-desktop-version                  ...also attach macOS and Windows builds
 build-version build-desktop-version desktop-macos    ...macOS only
@@ -80,6 +83,10 @@ build-desktop-version 1.4.0                          ...at a version you name
 build-desktop-version desktop-macos                  ...macOS only
 build-desktop-version desktop-windows                ...Windows only
 ```
+
+`distribute-ios` and `distribute-android`, the names before v3, fail the run
+early with a message naming the keyword to use (see
+[Changes in v3](#changes-in-v3)).
 
 Either `build-version` or `build-desktop-version` bumps the version, tags and
 publishes a GitHub release. Mobile is built only on `build-version`, so a
@@ -93,8 +100,9 @@ onto the branch; the pull request description becomes the release notes.
 keywords are read and before the release notes are built. A pull request
 template can therefore keep its guidance, including example keywords, in
 comments: they neither start a release nor reach testers. They
-reach the GitHub release, Firebase testers and the TestFlight build's
-"What's New". The subject line is used when there is no body.
+reach the GitHub release, Firebase testers, the TestFlight build's
+"What's New" and the Google Play release's "What's new" (shortened to Play's
+500 characters). The subject line is used when there is no body.
 
 ### Versioning
 
@@ -106,8 +114,8 @@ has seen. The bump is committed
 back to the branch and tagged `<tag-prefix>X.Y.Z` (`vX.Y.Z` by default) only
 after every artifact has built, so a failed build leaves nothing behind.
 
-A failed distribution is different. When one store rejects the build but the
-other accepted it, testers already have that version, so it is tagged and
+A failed distribution is different. When one store rejects the build but
+another accepted it, testers already have that version, so it is tagged and
 released all the same; the run still fails, and the release job's summary
 names the store that did not get the build. Only when no distribution landed
 does the failure hold the release back.
@@ -116,12 +124,13 @@ A run fails early, before building anything, when:
 
 - the version is already in `pubspec.yaml` or already tagged;
 - a keyword names a version other than the one being built
-  (`build-version 1.0.7 distribute-ios 1.0.5`, or
+  (`build-version 1.0.7 distribute-testflight 1.0.5`, or
   `build-version 1.0.7 build-desktop-version 1.0.8`);
 - distribution is asked for a platform the app has opted out of, or without
   `build-version` (a desktop release builds no mobile artifact to ship);
 - a release would contain no artifact at all;
-- the `groups:` line is not a comma-separated list of aliases.
+- the `groups:` line is not a comma-separated list of aliases;
+- the `track:` line is not a single track name, with `distribute-play`.
 
 `build-desktop-version` alone is a release like any other: it bumps, tags and
 releases under the same rules, with only the desktop builds it made attached.
@@ -141,6 +150,28 @@ Mobile is opt-out per app, not per commit: a release always carries every
 mobile platform the app has. Desktop is opt-in per commit. Distribution is
 always opt-in.
 
+### Google Play
+
+`distribute-play` builds an Android App Bundle (`.aab`) next to the APK — Play
+accepts only bundles for new apps — and uploads it with
+[`crianpiro/distribute_to_play_console`](https://github.com/crianpiro/distribute_to_play_console).
+`distribute-firebase-apk` is Firebase App Distribution; a commit can name both.
+
+- **Track.** A `track: <name>` line picks the track for this release:
+  `internal`, `alpha` (closed testing), `beta` (open testing), `production`,
+  or a custom closed testing track. Without it, `default-play-track` applies.
+- **Status.** `play-release-status` is `completed` (rolled out to the track)
+  or `draft`. Use `draft` until the app's first release has been rolled out
+  from the Play Console: until then Play accepts nothing else.
+- **Version code.** It is the build number, which every release bumps, so
+  Play never sees one twice.
+- **Package name.** Read from the bundle, so a flavored app needs no
+  per-flavor package setting.
+- **Crash reports.** When the app is shrunk with R8 (Flutter's default for
+  release builds), the mapping file is uploaded with the bundle.
+- **The GitHub release** carries the `.aab` as well as the `.apk`, when one
+  was built.
+
 ## Inputs
 
 | Input | Default | |
@@ -151,7 +182,7 @@ always opt-in.
 | `target` | `lib/main.dart`, or `lib/main_{flavor}.dart` with a flavor | Dart entry point, relative to `working-directory`. `{flavor}` is replaced by the flavor. Checked before any build starts. |
 | `ios` | `true` | Build the IPA on a release. `false` for an app with no iOS target. |
 | `android` | `true` | Build the APK on a release. `false` for an app with no Android target. |
-| `linux-runner` | `ubuntu-latest` | `runs-on` for the Linux jobs (resolve, Android, Firebase, release). |
+| `linux-runner` | `ubuntu-latest` | `runs-on` for the Linux jobs (resolve, Android, Firebase, Google Play, release). |
 | `macos-runner` | `macos-latest` | `runs-on` for the iOS, macOS and App Store Connect jobs. |
 | `windows-runner` | `windows-latest` | `runs-on` for the Windows job. |
 | `artifact-name` | repository name | Prefix of every artifact file: `<name>-1.4.0+12.ipa`, `<name>-macos-1.4.0+12.zip`. |
@@ -161,6 +192,8 @@ always opt-in.
 | `refresh-cocoapods` | `true` | Run `pod repo update` before the macOS build. A stale index reports "could not find compatible versions for pod X", which reads like a dependency conflict. |
 | `uses-non-exempt-encryption` | `false` | The export-compliance answer posted to App Store Connect. |
 | `default-firebase-groups` | `default` | Firebase group aliases used when the commit has no `groups:` line. |
+| `default-play-track` | `internal` | Google Play track used when the commit has no `track:` line. |
+| `play-release-status` | `completed` | `completed` or `draft`. Use `draft` for an app whose first release has not been rolled out from the Play Console yet. |
 
 The runner inputs take either a plain label or a JSON object or array, for
 self-hosted runners:
@@ -192,7 +225,7 @@ concurrency:
 
 jobs:
   pipeline:
-    uses: crianpiro/flutter_release_pipeline/.github/workflows/release.yaml@v2
+    uses: crianpiro/flutter_release_pipeline/.github/workflows/release.yaml@v3
     permissions:
       contents: write
     with:
@@ -219,7 +252,7 @@ Each release of a flavored app is a release of **one** flavor, named in the
 commit message, and distribution goes only to that flavor's testers:
 
 ```
-build-version distribute-ios distribute-android
+build-version distribute-testflight distribute-firebase-apk
 flavor: prod
 ```
 
@@ -279,14 +312,14 @@ jobs:
       suffix: ${{ steps.flavor.outputs.suffix }}
     steps:
       - id: flavor
-        uses: crianpiro/flutter_release_pipeline/.github/actions/resolve-flavor@v2
+        uses: crianpiro/flutter_release_pipeline/.github/actions/resolve-flavor@v3
         with:
           flavors: dev, prod
           # default-flavor: prod   # for commits that name no flavor
 
   pipeline:
     needs: flavor
-    uses: crianpiro/flutter_release_pipeline/.github/workflows/release.yaml@v2
+    uses: crianpiro/flutter_release_pipeline/.github/workflows/release.yaml@v3
     permissions:
       contents: write
     with:
@@ -307,6 +340,7 @@ jobs:
       KEY_ALIAS: ${{ secrets[format('KEY_ALIAS_{0}', needs.flavor.outputs.suffix)] || secrets.KEY_ALIAS }}
       FIREBASE_ANDROID_APP_ID: ${{ secrets[format('FIREBASE_ANDROID_APP_ID_{0}', needs.flavor.outputs.suffix)] || secrets.FIREBASE_ANDROID_APP_ID }}
       FIREBASE_DISTRIBUTION_SERVICE_ACCOUNT: ${{ secrets[format('FIREBASE_DISTRIBUTION_SERVICE_ACCOUNT_{0}', needs.flavor.outputs.suffix)] || secrets.FIREBASE_DISTRIBUTION_SERVICE_ACCOUNT }}
+      PLAY_SERVICE_ACCOUNT: ${{ secrets[format('PLAY_SERVICE_ACCOUNT_{0}', needs.flavor.outputs.suffix)] || secrets.PLAY_SERVICE_ACCOUNT }}
       APPLE_API_KEY_ID: ${{ secrets[format('APPLE_API_KEY_ID_{0}', needs.flavor.outputs.suffix)] || secrets.APPLE_API_KEY_ID }}
       APPLE_API_KEY_ISSUER_ID: ${{ secrets[format('APPLE_API_KEY_ISSUER_ID_{0}', needs.flavor.outputs.suffix)] || secrets.APPLE_API_KEY_ISSUER_ID }}
       APPLE_API_KEY_BASE64: ${{ secrets[format('APPLE_API_KEY_BASE64_{0}', needs.flavor.outputs.suffix)] || secrets.APPLE_API_KEY_BASE64 }}
@@ -363,6 +397,11 @@ know the flavor by exactly that name.
   Firebase, so each has its own `FIREBASE_ANDROID_APP_ID_<FLAVOR>`. If the
   flavors live in different Firebase projects, the service account and the
   tester groups are per project too.
+- **Google Play** — each flavor's application id is a separate app in the Play
+  Console. The package name is read from the bundle, so one
+  `PLAY_SERVICE_ACCOUNT` invited to every flavor's app is enough; a
+  `PLAY_SERVICE_ACCOUNT_<FLAVOR>` is only needed when they sit in different
+  developer accounts.
 
 ## Secrets
 
@@ -379,8 +418,9 @@ missing.
 | `EXPORT_OPTIONS` | Contents of `ios/ExportOptions.plist`. |
 | `RUNNER_KEYCHAIN_PASSWORD` | Password for the temporary keychain the iOS build creates. |
 | `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_PASSWORD`, `KEY_ALIAS` | Android release signing. |
-| `FIREBASE_ANDROID_APP_ID`, `FIREBASE_DISTRIBUTION_SERVICE_ACCOUNT` | `distribute-android`. |
-| `APPLE_API_KEY_ID`, `APPLE_API_KEY_ISSUER_ID`, `APPLE_API_KEY_BASE64` | `distribute-ios` (App Store Connect API key). |
+| `FIREBASE_ANDROID_APP_ID`, `FIREBASE_DISTRIBUTION_SERVICE_ACCOUNT` | `distribute-firebase-apk`. |
+| `PLAY_SERVICE_ACCOUNT` | `distribute-play` (Google Play service account JSON key). |
+| `APPLE_API_KEY_ID`, `APPLE_API_KEY_ISSUER_ID`, `APPLE_API_KEY_BASE64` | `distribute-testflight` (App Store Connect API key). |
 
 `GIT_TOKEN` reaches git through a credential helper that reads it at call time,
 so the token never appears in a remote URL, the process table, or the runner's
@@ -465,7 +505,7 @@ walks through the first three secrets end to end.
   openssl rand -base64 32 | gh secret set RUNNER_KEYCHAIN_PASSWORD
   ```
 
-### App Store Connect (`distribute-ios`)
+### App Store Connect (`distribute-testflight`)
 
 - **`APPLE_API_KEY_ID`, `APPLE_API_KEY_ISSUER_ID`, `APPLE_API_KEY_BASE64`** —
   a team API key
@@ -499,7 +539,7 @@ walks through the first three secrets end to end.
   of the `.jks` is `KEYSTORE_BASE64`. Back the keystore up: an app already
   installed by testers only accepts updates signed with the same key.
 
-### Firebase App Distribution (`distribute-android`)
+### Firebase App Distribution (`distribute-firebase-apk`)
 
 The Android app has to be registered in a Firebase project, and App
 Distribution opened once in the console for it.
@@ -523,6 +563,30 @@ Distribution opened once in the console for it.
   Groups ([Manage testers](https://firebase.google.com/docs/app-distribution/manage-testers)):
   either one aliased `default`, or set `default-firebase-groups` to an alias
   you have.
+
+### Google Play (`distribute-play`)
+
+The app has to exist in the
+[Play Console](https://play.google.com/console), and its very first build has
+to be uploaded there by hand; the API cannot create an app.
+
+- **`PLAY_SERVICE_ACCOUNT`** — the whole JSON key of a Google Cloud service
+  account invited to the Play developer account.
+  1. In the [Google Cloud console](https://console.cloud.google.com/iam-admin/serviceaccounts),
+     in any project, create a service account. It needs no Cloud IAM role.
+  2. Enable the
+     [Google Play Android Developer API](https://console.cloud.google.com/apis/library/androidpublisher.googleapis.com)
+     in that project.
+  3. On the account, Keys → Add key → JSON.
+  4. In the Play Console, Users and permissions → Invite new users: the
+     service account's email, with *Release to testing tracks* on the app (and
+     *Release to production…* to publish there). A new invitation can take a
+     while to start working.
+  5. `gh secret set PLAY_SERVICE_ACCOUNT < key.json`, then delete the local
+     file.
+
+  [`distribute_to_play_console`](https://github.com/crianpiro/distribute_to_play_console#getting-the-credentials)
+  has the details.
 
 ### Private Git dependencies
 
@@ -567,17 +631,17 @@ Each release gets two tags:
 
 - a fixed version tag, `vMAJOR.MINOR.PATCH`, which never moves once it is
   pushed and has a GitHub release with notes;
-- the major tag, `v2`, which moves to the newest fixed version of that major
-  (`v1` stays on the last v1 release).
+- the major tag, `v3`, which moves to the newest fixed version of that major
+  (`v1` and `v2` stay on the last release of theirs).
 
-Callers pin the major tag (`@v2`) and pick up every compatible release. A
+Callers pin the major tag (`@v3`) and pick up every compatible release. A
 caller that needs to stay on a known release (for example, to step back after
-a release broke it) pins a fixed version instead (`@v2.0.0`).
+a release broke it) pins a fixed version instead (`@v3.0.0`).
 
 The workflow also references its own `ensure-yq` action by the major tag,
 because a called workflow's `./` is the caller's checkout, not this
-repository. A caller pinned to `@v2.0.0` therefore still gets the `ensure-yq`
-that `v2` points at today. Pinning a fixed version gives you that version's
+repository. A caller pinned to `@v3.0.0` therefore still gets the `ensure-yq`
+that `v3` points at today. Pinning a fixed version gives you that version's
 workflow, but not that version's `ensure-yq`.
 
 To release, from the merged commit on `main`:
@@ -585,17 +649,46 @@ To release, from the merged commit on `main`:
 1. Choose the next version. Bump the patch for a fix, and the minor for
    anything new that existing callers do not have to adopt.
 2. Tag it and push the tag:
-   `git tag -a v2.1.0 -m "v2.1.0" && git push origin v2.1.0`.
+   `git tag -a v3.1.0 -m "v3.1.0" && git push origin v3.1.0`.
 3. Publish the release, listing what changed for callers:
-   `gh release create v2.1.0 --verify-tag --title v2.1.0 --notes-file notes.md`.
+   `gh release create v3.1.0 --verify-tag --title v3.1.0 --notes-file notes.md`.
 4. Move the major tag:
-   `git tag -fa v2 -m "v2: reusable Flutter build & release workflow" v2.1.0^{} && git push --force origin v2`.
+   `git tag -fa v3 -m "v3: reusable Flutter build & release workflow" v3.1.0^{} && git push --force origin v3`.
 
 A breaking change (a renamed or removed input, output or secret, or a
-different artifact name) starts a new major instead. In the same commit, bump
-every `@v2` inside `.github/workflows/release.yaml` to `@v3`. Then release it
-as `v3.0.0` and create the `v3` tag. `v2` stays where it is, so existing callers
-are not broken.
+different artifact name or keyword) starts a new major instead. In the same
+commit, bump every `@v3` inside `.github/workflows/release.yaml` to `@v4`. Then
+release it as `v4.0.0` and create the `v4` tag. `v3` stays where it is, so
+existing callers are not broken.
+
+### Changes in v3
+
+**The distribution keywords are named after their stores.** Android now ships
+to two stores, so a keyword naming the platform no longer says where a build
+goes:
+
+| Before (v2) | From v3 |
+|---|---|
+| `distribute-ios` | `distribute-testflight` |
+| `distribute-android` | `distribute-firebase-apk` |
+
+The old names are not aliases. A commit that still uses one fails before
+anything builds, with a message naming the new keyword, rather than releasing
+without the distribution its author expected.
+
+**Google Play.** `distribute-play` ships an App Bundle to Google Play (see
+[Google Play](#google-play)). It needs the new `PLAY_SERVICE_ACCOUNT` secret
+and adds the `default-play-track` and `play-release-status` inputs.
+
+To migrate:
+
+1. Change `@v2` to `@v3` in the caller, and in `resolve-flavor@v2` if used.
+2. Replace `distribute-ios` and `distribute-android` in pull request
+   templates, docs and habits.
+3. To use Google Play, pass `PLAY_SERVICE_ACCOUNT`.
+
+Stay on `@v2` until the keywords are switched; `v2` is not moved by v3
+releases.
 
 ### Changes in v2
 

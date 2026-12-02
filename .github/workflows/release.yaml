@@ -104,6 +104,20 @@ on:
         description: Firebase tester group aliases used when the commit names no "groups:" line.
         type: string
         default: default
+      default-play-track:
+        description: >-
+          The Google Play track used when the commit names no "track:" line:
+          internal, alpha (closed testing), beta (open testing), production,
+          or the name of a custom closed testing track.
+        type: string
+        default: internal
+      play-release-status:
+        description: >-
+          The status of the Google Play release: completed (rolled out to the
+          whole track) or draft. An app whose first release has not been
+          rolled out from the Play Console accepts only draft.
+        type: string
+        default: completed
     secrets:
       GIT_TOKEN:
         description: Optional. Read access to private Git dependencies fetched by `flutter pub get`.
@@ -132,6 +146,11 @@ on:
       FIREBASE_ANDROID_APP_ID:
         required: false
       FIREBASE_DISTRIBUTION_SERVICE_ACCOUNT:
+        required: false
+      PLAY_SERVICE_ACCOUNT:
+        description: >-
+          The JSON key of a Google service account invited to the app in the
+          Play Console with release rights. Needed for distribute-play.
         required: false
       APPLE_API_KEY_ID:
         required: false
@@ -218,15 +237,18 @@ jobs:
       artifact_name: ${{ steps.version.outputs.artifact_name }}
       ios_artifact_name: ${{ steps.version.outputs.ios_artifact_name }}
       android_artifact_name: ${{ steps.version.outputs.android_artifact_name }}
+      android_bundle_name: ${{ steps.version.outputs.android_bundle_name }}
       macos_artifact_name: ${{ steps.version.outputs.macos_artifact_name }}
       windows_artifact_name: ${{ steps.version.outputs.windows_artifact_name }}
       release_notes: ${{ steps.version.outputs.release_notes }}
       groups: ${{ steps.version.outputs.groups }}
+      play_track: ${{ steps.version.outputs.play_track }}
       release_requested: ${{ steps.version.outputs.release_requested }}
       build_ios: ${{ steps.version.outputs.build_ios }}
       build_android: ${{ steps.version.outputs.build_android }}
-      distribute_ios: ${{ steps.version.outputs.distribute_ios }}
-      distribute_android: ${{ steps.version.outputs.distribute_android }}
+      distribute_testflight: ${{ steps.version.outputs.distribute_testflight }}
+      distribute_firebase: ${{ steps.version.outputs.distribute_firebase }}
+      distribute_play: ${{ steps.version.outputs.distribute_play }}
       build_macos: ${{ steps.version.outputs.build_macos }}
       build_windows: ${{ steps.version.outputs.build_windows }}
     steps:
@@ -252,6 +274,8 @@ jobs:
           FLAVOR: ${{ inputs.flavor }}
           TARGET: ${{ inputs.target }}
           DEFAULT_GROUPS: ${{ inputs.default-firebase-groups }}
+          DEFAULT_PLAY_TRACK: ${{ inputs.default-play-track }}
+          PLAY_RELEASE_STATUS: ${{ inputs.play-release-status }}
         run: |
           set -euo pipefail
 
@@ -282,8 +306,9 @@ jobs:
               echo "build_android=false"
               echo "build_macos=false"
               echo "build_windows=false"
-              echo "distribute_ios=false"
-              echo "distribute_android=false"
+              echo "distribute_testflight=false"
+              echo "distribute_firebase=false"
+              echo "distribute_play=false"
             } >> "$GITHUB_OUTPUT"
             echo "No release keyword outside HTML comments, so nothing is built." >> "$GITHUB_STEP_SUMMARY"
             exit 0
@@ -428,26 +453,48 @@ jobs:
             exit 1
           fi
 
-          # Distribution is opt-in and per platform. Neither keyword contains
-          # the other, so a commit can ask for either or both.
-          if has 'distribute-ios'; then distribute_ios=true; else distribute_ios=false; fi
-          if has 'distribute-android'; then distribute_android=true; else distribute_android=false; fi
+          # Distribution is opt-in and per store, and each keyword names its
+          # store: "distribute-testflight" (App Store Connect),
+          # "distribute-firebase-apk" (Firebase App Distribution) and
+          # "distribute-play" (Google Play). No keyword contains another, so a
+          # commit can ask for any combination.
+          if has 'distribute-testflight'; then distribute_testflight=true; else distribute_testflight=false; fi
+          if has 'distribute-firebase-apk'; then distribute_firebase=true; else distribute_firebase=false; fi
+          if has 'distribute-play'; then distribute_play=true; else distribute_play=false; fi
+
+          # "distribute-ios" and "distribute-android" were these keywords'
+          # names before v3. They no longer ship anything, and a commit still
+          # using one would otherwise release with no distribution while its
+          # author expects testers to get the build -- so it fails here,
+          # naming the keyword to use instead.
+          if has 'distribute-ios'; then
+            echo "::error::distribute-ios was renamed to distribute-testflight in v3. Use distribute-testflight."
+            exit 1
+          fi
+          if has 'distribute-android'; then
+            echo "::error::distribute-android was renamed to distribute-firebase-apk in v3. Use distribute-firebase-apk."
+            exit 1
+          fi
 
           # Asking to ship a platform this app does not build is a
           # misunderstanding, and silently shipping nothing would hide it.
-          if [[ "$distribute_ios" == true && "$IOS_ENABLED" != true ]]; then
-            echo "::error::distribute-ios was asked for, but this app is configured with ios: false."
+          if [[ "$distribute_testflight" == true && "$IOS_ENABLED" != true ]]; then
+            echo "::error::distribute-testflight was asked for, but this app is configured with ios: false."
             exit 1
           fi
-          if [[ "$distribute_android" == true && "$ANDROID_ENABLED" != true ]]; then
-            echo "::error::distribute-android was asked for, but this app is configured with android: false."
+          if [[ "$distribute_firebase" == true && "$ANDROID_ENABLED" != true ]]; then
+            echo "::error::distribute-firebase-apk was asked for, but this app is configured with android: false."
+            exit 1
+          fi
+          if [[ "$distribute_play" == true && "$ANDROID_ENABLED" != true ]]; then
+            echo "::error::distribute-play was asked for, but this app is configured with android: false."
             exit 1
           fi
 
           # Mobile is built only on "build-version", so distributing on a
           # desktop release would ship nothing -- the distribution job would
           # be skipped and the release go out as if it had not been asked for.
-          for keyword in distribute-ios distribute-android; do
+          for keyword in distribute-testflight distribute-firebase-apk distribute-play; do
             if has "$keyword" && ! has 'build-version'; then
               echo "::error::$keyword was asked for without \"build-version\". Mobile is built only on \"build-version\"; add it to build and ship this version."
               exit 1
@@ -470,13 +517,34 @@ jobs:
             exit 1
           fi
 
-          # "distribute-ios 1.0.5" alongside "build-version 1.0.7" is someone
+          # The Google Play track, read like the groups: "track: beta" anywhere
+          # in the message names it for this release, and the configured
+          # default applies otherwise. It is read only when Play is asked for,
+          # so a "track:" in prose cannot fail a release that never goes there.
+          # The status is an input rather than a keyword: whether the app has
+          # been published yet is a property of the app, not of a commit.
+          play_track=''
+          if [[ "$distribute_play" == true ]]; then
+            track_line=$(printf '%s' "$COMMIT_MESSAGE" | grep -oiE '(^|[^-[:alnum:]])track:[[:print:]]*' | head -1 || true)
+            play_track=$(printf '%s' "${track_line#*:}" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
+            play_track=${play_track:-$DEFAULT_PLAY_TRACK}
+            if [[ ! "$play_track" =~ ^[A-Za-z0-9._:-]+$ ]]; then
+              echo "::error::\"track:\" must name one Google Play track, such as internal, alpha, beta or production; read '$play_track'."
+              exit 1
+            fi
+            if [[ "$PLAY_RELEASE_STATUS" != completed && "$PLAY_RELEASE_STATUS" != draft ]]; then
+              echo "::error::play-release-status must be completed or draft; read '$PLAY_RELEASE_STATUS'."
+              exit 1
+            fi
+          fi
+
+          # "distribute-testflight 1.0.5" alongside "build-version 1.0.7" is someone
           # expecting to ship a different version than the one being built.
           # This ships what it builds, so that has to be an error rather than a
           # quiet surprise. The same holds between the two release keywords:
           # "build-version 1.0.7 build-desktop-version 1.0.8" asks for two
           # versions, and a run builds one.
-          for keyword in build-version build-desktop-version distribute-ios distribute-android; do
+          for keyword in build-version build-desktop-version distribute-testflight distribute-firebase-apk distribute-play; do
             requested=$(
               printf '%s' "$COMMIT_MESSAGE" \
                 | grep -oiE "${keyword}[^0-9]{0,3}[0-9]+\.[0-9]+\.[0-9]+" \
@@ -507,9 +575,13 @@ jobs:
           # secrets. A keystore alias equal to the artifact name was enough to
           # empty the APK name, and the release job then downloaded every
           # artifact instead of one. This job holds no signing secrets.
-          ios_artifact_name='' android_artifact_name='' macos_artifact_name='' windows_artifact_name=''
+          #
+          # The App Bundle is built only for Google Play, which accepts nothing
+          # else for a new app; an APK is what testers install everywhere else.
+          ios_artifact_name='' android_artifact_name='' android_bundle_name='' macos_artifact_name='' windows_artifact_name=''
           [[ $build_ios == true ]] && ios_artifact_name=$artifact_name-$version+$build_number.ipa
           [[ $build_android == true ]] && android_artifact_name=$artifact_name-$version+$build_number.apk
+          [[ $distribute_play == true ]] && android_bundle_name=$artifact_name-$version+$build_number.aab
           [[ $build_macos == true ]] && macos_artifact_name=$artifact_name-macos-$version+$build_number.zip
           [[ $build_windows == true ]] && windows_artifact_name=$artifact_name-windows-$version+$build_number.zip
 
@@ -522,14 +594,17 @@ jobs:
             echo "artifact_name=$artifact_name"
             echo "ios_artifact_name=$ios_artifact_name"
             echo "android_artifact_name=$android_artifact_name"
+            echo "android_bundle_name=$android_bundle_name"
             echo "macos_artifact_name=$macos_artifact_name"
             echo "windows_artifact_name=$windows_artifact_name"
             echo "groups=$groups"
+            echo "play_track=$play_track"
             echo "release_requested=$release_requested"
             echo "build_ios=$build_ios"
             echo "build_android=$build_android"
-            echo "distribute_ios=$distribute_ios"
-            echo "distribute_android=$distribute_android"
+            echo "distribute_testflight=$distribute_testflight"
+            echo "distribute_firebase=$distribute_firebase"
+            echo "distribute_play=$distribute_play"
             echo "build_macos=$build_macos"
             echo "build_windows=$build_windows"
           } >> "$GITHUB_OUTPUT"
@@ -550,12 +625,23 @@ jobs:
             echo "GHEOF"
           } >> "$GITHUB_OUTPUT"
 
-          # "A and B", "A", or "" -- for the one-line summary below.
+          # "A, B and C", "A and B", "A", or "" -- for the one-line summary
+          # below. Empty arguments are skipped.
           join() {
-            if [[ -n "$1" && -n "$2" ]]; then echo "$1 and $2"; else echo "$1$2"; fi
+            local items=() out=''
+            for item in "$@"; do [[ -n "$item" ]] && items+=("$item"); done
+            local n=${#items[@]}
+            for (( i = 0; i < n; i++ )); do
+              if (( i == 0 )); then out=${items[i]}
+              elif (( i == n - 1 )); then out="$out and ${items[i]}"
+              else out="$out, ${items[i]}"
+              fi
+            done
+            echo "$out"
           }
-          targets=$(join "$([[ $distribute_ios == true ]] && echo 'App Store Connect')" \
-                         "$([[ $distribute_android == true ]] && echo 'Firebase')")
+          targets=$(join "$([[ $distribute_testflight == true ]] && echo 'App Store Connect')" \
+                         "$([[ $distribute_firebase == true ]] && echo 'Firebase')" \
+                         "$([[ $distribute_play == true ]] && echo "Google Play ($play_track)")")
           mobile=$(join "$([[ $build_ios == true ]] && echo 'iOS')" \
                         "$([[ $build_android == true ]] && echo 'Android')")
           desktop=$(join "$([[ $build_macos == true ]] && echo 'macOS')" \
@@ -565,7 +651,7 @@ jobs:
           if [[ -n "$targets" ]]; then
             echo "$line, distributing to $targets" >> "$GITHUB_STEP_SUMMARY"
           elif [[ -n "$mobile" ]]; then
-            echo "$line — no distribution (add \`distribute-ios\` and/or \`distribute-android\` to ship it)" >> "$GITHUB_STEP_SUMMARY"
+            echo "$line — no distribution (add \`distribute-testflight\`, \`distribute-firebase-apk\` or \`distribute-play\` to ship it)" >> "$GITHUB_STEP_SUMMARY"
           else
             # A desktop release: say so, because the mobile files stay on the
             # previous release and the new one is easy to misread as complete.
@@ -625,7 +711,7 @@ jobs:
       # relative path -- `./` is the caller's checkout -- so this names the
       # repository and the major version tag. Move it with every new major.
       - name: Ensure yq is available
-        uses: crianpiro/flutter_release_pipeline/.github/actions/ensure-yq@v2
+        uses: crianpiro/flutter_release_pipeline/.github/actions/ensure-yq@v3
 
       # build_flutter_app runs its own `flutter pub get`, so the lockfile
       # setting goes to it as an input. It has one from v2.2.0; a v2 tag
@@ -680,6 +766,7 @@ jobs:
       VERSION: ${{ needs.resolve.outputs.version }}
       BUILD_NUMBER: ${{ needs.resolve.outputs.build_number }}
       ANDROID_ARTIFACT_NAME: ${{ needs.resolve.outputs.android_artifact_name }}
+      ANDROID_BUNDLE_NAME: ${{ needs.resolve.outputs.android_bundle_name }}
       FLAVOR: ${{ needs.resolve.outputs.flavor }}
       TARGET: ${{ needs.resolve.outputs.target }}
       # Read by the credential helper defined at the top of this file, when
@@ -739,7 +826,7 @@ jobs:
       # flutter-action parses pubspec.yaml with yq, which self-hosted runners
       # often do not provide. See .github/actions/ensure-yq.
       - name: Ensure yq is available
-        uses: crianpiro/flutter_release_pipeline/.github/actions/ensure-yq@v2
+        uses: crianpiro/flutter_release_pipeline/.github/actions/ensure-yq@v3
 
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
@@ -802,11 +889,61 @@ jobs:
           APK_NAME=$ANDROID_ARTIFACT_NAME
           mv "build/app/outputs/flutter-apk/app-${FLAVOR:+$FLAVOR-}release.apk" "$GITHUB_WORKSPACE/$APK_NAME"
 
+      # Google Play takes an App Bundle, not an APK, so one is built only when
+      # the commit asks for Play. Same signing environment as the APK above:
+      # Play App Signing re-signs it, but only after checking the upload key.
+      - name: Build Android App Bundle
+        if: ${{ env.ANDROID_BUNDLE_NAME != '' }}
+        env:
+          ANDROID_KEYSTORE_FILE: ${{ runner.temp }}/release-keystore.jks
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          LANG: C.UTF-8
+          LC_ALL: C.UTF-8
+        run: flutter build appbundle --release ${FLAVOR:+--flavor "$FLAVOR"} --target "$TARGET"
+
+      # The bundle is found rather than named: Gradle names its directory and
+      # file after the variant (bundle/prodRelease/app-prod-release.aab), and
+      # the variant's spelling follows the flavor's. The R8 mapping goes with
+      # it, when the app is shrunk, so Play can deobfuscate crash reports; it
+      # is renamed after the bundle so it cannot collide with anything else
+      # the release job downloads.
+      - name: Prepare Android App Bundle
+        if: ${{ env.ANDROID_BUNDLE_NAME != '' }}
+        run: |
+          set -euo pipefail
+          bundles=()
+          while IFS= read -r aab; do bundles+=("$aab"); done < <(find build/app/outputs/bundle -name '*.aab' -type f)
+          if (( ${#bundles[@]} != 1 )); then
+            echo "::error::Expected exactly one .aab under build/app/outputs/bundle, found ${#bundles[@]}."
+            ls -R build/app/outputs/bundle || true
+            exit 1
+          fi
+          mv "${bundles[0]}" "$GITHUB_WORKSPACE/$ANDROID_BUNDLE_NAME"
+          variant=$(basename "$(dirname "${bundles[0]}")")
+          mapping=build/app/outputs/mapping/$variant/mapping.txt
+          if [[ -f "$mapping" ]]; then
+            mv "$mapping" "$GITHUB_WORKSPACE/$ANDROID_BUNDLE_NAME.mapping.txt"
+          fi
+
       - name: Upload artifact to GitHub
         uses: actions/upload-artifact@v4
         with:
           name: ${{ env.ANDROID_ARTIFACT_NAME }}
           path: ${{ env.ANDROID_ARTIFACT_NAME }}
+
+      - name: Upload App Bundle to GitHub
+        if: ${{ env.ANDROID_BUNDLE_NAME != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ANDROID_BUNDLE_NAME }}
+          # The mapping is optional: an app built without shrinking has none,
+          # and upload-artifact skips a listed path that matches nothing.
+          path: |
+            ${{ env.ANDROID_BUNDLE_NAME }}
+            ${{ env.ANDROID_BUNDLE_NAME }}.mapping.txt
+          if-no-files-found: error
 
       # A self-hosted runner keeps its workspace between runs, and the env
       # file holds secrets, so it goes as soon as the job ends -- failed or not.
@@ -859,7 +996,7 @@ jobs:
           printf '%s' "$ENV_FILE" > "$ENV_FILE_PATH"
 
       - name: Ensure yq is available
-        uses: crianpiro/flutter_release_pipeline/.github/actions/ensure-yq@v2
+        uses: crianpiro/flutter_release_pipeline/.github/actions/ensure-yq@v3
 
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
@@ -964,7 +1101,7 @@ jobs:
       # A no-op on the hosted image, which ships yq; here for a self-hosted
       # Windows runner, which likely does not.
       - name: Ensure yq is available
-        uses: crianpiro/flutter_release_pipeline/.github/actions/ensure-yq@v2
+        uses: crianpiro/flutter_release_pipeline/.github/actions/ensure-yq@v3
 
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
@@ -1031,7 +1168,7 @@ jobs:
   distribute_artifact_to_firebase:
     name: Distribute Android to Firebase
     needs: [resolve, build_android_artifact]
-    if: ${{ needs.resolve.outputs.distribute_android == 'true' }}
+    if: ${{ needs.resolve.outputs.distribute_firebase == 'true' }}
     runs-on: ${{ (startsWith(inputs.linux-runner, '{') || startsWith(inputs.linux-runner, '[')) && fromJSON(inputs.linux-runner) || inputs.linux-runner }}
     env:
       RELEASE_NOTES: ${{ needs.resolve.outputs.release_notes }}
@@ -1058,10 +1195,68 @@ jobs:
           credentials: ${{ secrets.FIREBASE_DISTRIBUTION_SERVICE_ACCOUNT }}
           release-notes: ${{ env.RELEASE_NOTES }}
 
+  distribute_artifact_to_play_console:
+    name: Distribute Android to Google Play
+    needs: [resolve, build_android_artifact]
+    if: ${{ needs.resolve.outputs.distribute_play == 'true' }}
+    runs-on: ${{ (startsWith(inputs.linux-runner, '{') || startsWith(inputs.linux-runner, '[')) && fromJSON(inputs.linux-runner) || inputs.linux-runner }}
+    env:
+      ANDROID_BUNDLE_NAME: ${{ needs.resolve.outputs.android_bundle_name }}
+    steps:
+      # Fails here, naming the secret, rather than as the action's more
+      # general "no credentials" error, which does not say what this workflow
+      # calls it.
+      - name: Check Google Play secret
+        env:
+          PLAY_SERVICE_ACCOUNT: ${{ secrets.PLAY_SERVICE_ACCOUNT }}
+        run: |
+          if [[ -z "$PLAY_SERVICE_ACCOUNT" ]]; then
+            echo "::error::distribute-play was asked for, but the PLAY_SERVICE_ACCOUNT secret was not passed to the workflow."
+            exit 1
+          fi
+
+      - name: Download Android App Bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ env.ANDROID_BUNDLE_NAME }}
+          path: ./artifacts/
+
+      # The mapping exists only for an app built with R8 shrinking, which is
+      # Flutter's default for release builds but can be turned off.
+      - name: Find the deobfuscation mapping
+        id: mapping
+        run: |
+          mapping=./artifacts/$ANDROID_BUNDLE_NAME.mapping.txt
+          if [[ -f "$mapping" ]]; then echo "path=$mapping" >> "$GITHUB_OUTPUT"; fi
+
+      # What the action adds beyond a bare API call:
+      #
+      #   * the package name is read from the bundle, so a flavored release
+      #     needs no per-flavor package name and cannot land on another
+      #     flavor's listing.
+      #   * everything goes through one Play edit, so a failure leaves no
+      #     uploaded bundle without a release behind it.
+      #   * release notes are passed through the environment, never into a
+      #     shell line, and are shortened to Play's 500 characters with a
+      #     warning rather than failing the release.
+      #
+      # The version code is the build number, which every release bumps, so
+      # Play never sees one twice -- the same rule App Store Connect enforces.
+      - name: Distribute Android App Bundle to Google Play
+        uses: crianpiro/distribute_to_play_console@v1
+        with:
+          artifact: ./artifacts/${{ env.ANDROID_BUNDLE_NAME }}
+          credentials: ${{ secrets.PLAY_SERVICE_ACCOUNT }}
+          track: ${{ needs.resolve.outputs.play_track }}
+          status: ${{ inputs.play-release-status }}
+          release-name: ${{ needs.resolve.outputs.tag }}
+          release-notes: ${{ needs.resolve.outputs.release_notes }}
+          mapping-file: ${{ steps.mapping.outputs.path }}
+
   distribute_artifact_to_app_store:
     name: Distribute iOS to App Store Connect
     needs: [resolve, build_ios_artifact]
-    if: ${{ needs.resolve.outputs.distribute_ios == 'true' }}
+    if: ${{ needs.resolve.outputs.distribute_testflight == 'true' }}
     runs-on: ${{ (startsWith(inputs.macos-runner, '{') || startsWith(inputs.macos-runner, '[')) && fromJSON(inputs.macos-runner) || inputs.macos-runner }}
     env:
       IOS_ARTIFACT_NAME: ${{ needs.resolve.outputs.ios_artifact_name }}
@@ -1108,6 +1303,7 @@ jobs:
         build_macos_artifact,
         build_windows_artifact,
         distribute_artifact_to_firebase,
+        distribute_artifact_to_play_console,
         distribute_artifact_to_app_store,
       ]
     # Runs whether or not distribution was asked for.
@@ -1120,7 +1316,8 @@ jobs:
     # A failed distribution holds the release back only when no distribution
     # landed. Once one store has the build, testers there have it, so the
     # version is spent and the tag and release must say so -- whatever
-    # happened to the other store. The run still fails, because the failed
+    # happened to the other stores. Google Play counts as a store even for a
+    # draft release: the version code is used up once the bundle is uploaded. The run still fails, because the failed
     # job fails it; the release job notes which distribution went wrong (see
     # the last step), so the red run is not read as a lost release.
     #
@@ -1135,8 +1332,10 @@ jobs:
       && needs.build_macos_artifact.result != 'failure'
       && needs.build_windows_artifact.result != 'failure'
       && (needs.distribute_artifact_to_firebase.result == 'success'
+          || needs.distribute_artifact_to_play_console.result == 'success'
           || needs.distribute_artifact_to_app_store.result == 'success'
           || (needs.distribute_artifact_to_firebase.result != 'failure'
+              && needs.distribute_artifact_to_play_console.result != 'failure'
               && needs.distribute_artifact_to_app_store.result != 'failure'))
       && needs.resolve.outputs.release_requested == 'true' }}
     runs-on: ${{ (startsWith(inputs.linux-runner, '{') || startsWith(inputs.linux-runner, '[')) && fromJSON(inputs.linux-runner) || inputs.linux-runner }}
@@ -1151,6 +1350,7 @@ jobs:
       BUILD_NUMBER: ${{ needs.resolve.outputs.build_number }}
       RELEASE_NOTES: ${{ needs.resolve.outputs.release_notes }}
       ANDROID_ARTIFACT_NAME: ${{ needs.resolve.outputs.android_artifact_name }}
+      ANDROID_BUNDLE_NAME: ${{ needs.resolve.outputs.android_bundle_name }}
       IOS_ARTIFACT_NAME: ${{ needs.resolve.outputs.ios_artifact_name }}
       MACOS_ARTIFACT_NAME: ${{ needs.resolve.outputs.macos_artifact_name }}
       WINDOWS_ARTIFACT_NAME: ${{ needs.resolve.outputs.windows_artifact_name }}
@@ -1183,6 +1383,15 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: ${{ env.ANDROID_ARTIFACT_NAME }}
+          path: ./artifacts
+
+      # The bundle is attached too, so the release carries the exact file
+      # Google Play received. Its mapping arrives with it but is not attached.
+      - name: Download Android App Bundle
+        if: ${{ needs.resolve.outputs.android_bundle_name != '' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ env.ANDROID_BUNDLE_NAME }}
           path: ./artifacts
 
       - name: Download macOS artifact
@@ -1255,7 +1464,7 @@ jobs:
           # absent ones leave no empty argument that gh reads as a filename.
           # The downloads land in the workspace, not the app's directory.
           assets=()
-          for name in "${IOS_ARTIFACT_NAME:-}" "${ANDROID_ARTIFACT_NAME:-}" \
+          for name in "${IOS_ARTIFACT_NAME:-}" "${ANDROID_ARTIFACT_NAME:-}" "${ANDROID_BUNDLE_NAME:-}" \
                       "${MACOS_ARTIFACT_NAME:-}" "${WINDOWS_ARTIFACT_NAME:-}"; do
             if [[ -n "$name" ]]; then
               assets+=("$GITHUB_WORKSPACE/artifacts/$name")
@@ -1280,6 +1489,7 @@ jobs:
         if: ${{ contains(needs.*.result, 'failure') }}
         env:
           FIREBASE_RESULT: ${{ needs.distribute_artifact_to_firebase.result }}
+          PLAY_RESULT: ${{ needs.distribute_artifact_to_play_console.result }}
           APP_STORE_RESULT: ${{ needs.distribute_artifact_to_app_store.result }}
         run: |
           set -euo pipefail
@@ -1288,5 +1498,6 @@ jobs:
             echo "⚠️ Distribution to **$1** failed; $TAG was released without reaching it." >> "$GITHUB_STEP_SUMMARY"
           }
           [[ "$FIREBASE_RESULT" == failure ]] && note "Firebase"
+          [[ "$PLAY_RESULT" == failure ]] && note "Google Play"
           [[ "$APP_STORE_RESULT" == failure ]] && note "App Store Connect"
           true
